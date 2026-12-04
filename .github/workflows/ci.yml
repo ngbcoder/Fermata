@@ -39,7 +39,9 @@ jobs:
           # 3.50.1 and not something older: its Android template ships
           # Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20, which is the toolchain
           # app/android is configured for. Going back to 3.47.5 would leave CI
-          # validating a Gradle/AGP pairing nobody builds with.
+          # validating a Gradle/AGP pairing nobody builds with. app/android
+          # patches AGP to 9.3.2 on top of that template; the reason is in
+          # settings.gradle.kts.
           flutter-version: "3.50.1"
           cache: true
 
@@ -94,8 +96,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          # Must match the analyze-and-test job and release.yml: same Gradle
-          # 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20 Android toolchain.
+          # Must match the analyze-and-test job and release.yml: the same
+          # Flutter 3.50.1 brings the Gradle 9.5.0 / Kotlin 2.4.20 Android
+          # toolchain app/android is configured for.
           flutter-version: "3.50.1"
           cache: true
 

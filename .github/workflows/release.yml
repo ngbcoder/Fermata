@@ -83,8 +83,10 @@ jobs:
           channel: stable
           # Same pin as ci.yml, and for the same reason: a Flutter release must
           # not be able to change what a published APK contains. Keep the two
-          # files in step — 3.50.1 is the stable matching Gradle 9.5.0 / AGP
-          # 9.3.1 / Kotlin 2.4.20.
+          # files in step — 3.50.1 is the stable whose Android template matches
+          # the checked-in Gradle 9.5.0 / Kotlin 2.4.20. AGP is one patch newer
+          # than that template (9.3.2, see settings.gradle.kts) for the JDK 17
+          # lint fix.
           flutter-version: "3.50.1"
           cache: true
 
