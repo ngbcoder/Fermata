@@ -18,7 +18,10 @@ abstract interface class PageRenderer {
   /// Rasterises [page] so it fits inside [maxSize] logical pixels, preserving
   /// the page's aspect ratio.
   ///
-  /// [pixelRatio] scales the raster for the device's display density.
+  /// [pixelRatio] is raster pixels per logical pixel: normally the device pixel
+  /// ratio, raised while the page is zoomed in so the raster is re-rendered at
+  /// the magnification instead of being stretched. Implementations may render
+  /// above it for quality, within their own texture limits.
   Future<ui.Image?> render(
     ScorePage page, {
     required Size maxSize,

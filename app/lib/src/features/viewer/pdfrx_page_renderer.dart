@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:fermata_core/fermata_core.dart';
@@ -30,6 +31,39 @@ class PdfrxPageRenderer implements PageRenderer {
 
   final Map<String, Future<PdfDocument>> _documents = {};
   final Map<String, _Raster> _rasters = {};
+
+  /// Rasters replaced by a newer render but possibly still on screen.
+  ///
+  /// A zoom re-render hands the new image to the widget and swaps it into
+  /// [_rasters] immediately, before the widget has painted. The image it
+  /// replaces is therefore kept alive here for one generation and disposed when
+  /// the next render starts, by which time nothing can still be painting it.
+  final Map<String, ui.Image> _superseded = {};
+
+  /// The most recent render request per page.
+  ///
+  /// Renders are asynchronous and a pinch can ask for a new raster before the
+  /// previous one has finished. Without this, the slower render could finish
+  /// last and install a raster at the old zoom over the new one.
+  final Map<String, int> _generations = {};
+
+  /// Raster pixels per logical pixel, over and above the requested pixel ratio.
+  ///
+  /// One raster pixel per device pixel is enough in theory, but engraved
+  /// hairlines (a staff line is about 0.5 pt) then land on fractional pixels and
+  /// come out pale grey, which reads as "blurry" on a scanned-in-quality page.
+  /// Rendering 1.5x larger and letting the canvas minify gives them a clean,
+  /// averaged edge for 2.25x the memory. Do not raise this without re-checking
+  /// [kMaxRasterSide].
+  static const double kSupersample = 1.5;
+
+  /// Longest allowed raster side, in pixels.
+  ///
+  /// 4096 is the smallest maximum texture size across the GLES 3 devices
+  /// minSdk 24 admits, and pdfrx keeps a page in a single texture. Asking for
+  /// more either fails the render or silently downsamples, so the request is
+  /// capped here rather than left to the driver.
+  static const int kMaxRasterSide = 4096;
 
   /// Bar layouts by page id. Small and cheap, so it is never evicted per page —
   /// the whole point is that a navigation step does not re-run extraction.
@@ -74,28 +108,67 @@ class PdfrxPageRenderer implements PageRenderer {
     );
     if (fitted.width <= 0 || fitted.height <= 0) return null;
 
-    // Cache key includes target size and pixel ratio so rotate, resize or
+    // Cache key includes target size and pixel ratio so rotate, resize, zoom or
     // high-DPI changes do not silently reuse a raster at the wrong resolution.
-    final renderWidth = (fitted.width * pixelRatio).round();
-    final renderHeight = (fitted.height * pixelRatio).round();
-    final key = '${page.id}@${renderWidth}x$renderHeight';
+    final pixels = rasterSizeFor(fitted, pixelRatio);
+    final key = '${page.id}@${pixels.width}x${pixels.height}';
     final cached = _rasters[page.id];
     if (cached != null && cached.key == key) return cached.image;
 
-    final image = await _rasterise(page, fitted, pixelRatio);
+    final generation = (_generations[page.id] ?? 0) + 1;
+    _generations[page.id] = generation;
+
+    // The raster that is two generations old is off screen by now, so its
+    // native memory can go. `_superseded` exists precisely so this dispose does
+    // not race the widget that was painting it.
+    _superseded.remove(page.id)?.dispose();
+
+    final image = await _rasterise(page, pixels.width, pixels.height);
     if (image == null) return null;
 
+    if (_generations[page.id] != generation) {
+      // A newer render for this page started while this one was running, so
+      // this result is obsolete before it is installed.
+      image.dispose();
+      return _rasters[page.id]?.image;
+    }
+
+    final previous = _rasters[page.id];
     _rasters[page.id] = _Raster(key, image);
+    if (previous != null) _superseded[page.id] = previous.image;
     return image;
   }
 
-  Future<ui.Image?> _rasterise(
-    ScorePage page,
+  /// The pixel size to rasterise a page that occupies [fitted] logical pixels.
+  ///
+  /// Rounded up rather than down so the raster can never be smaller than the
+  /// box it is drawn into, and capped at [kMaxRasterSide] so one oversized page
+  /// cannot ask the GPU for a texture it cannot allocate.
+  @visibleForTesting
+  static ({int width, int height}) rasterSizeFor(
     ({double width, double height}) fitted,
     double pixelRatio,
-  ) async {
+  ) {
+    final scale = pixelRatio * kSupersample;
+    var width = fitted.width * scale;
+    var height = fitted.height * scale;
+
+    final longest = math.max(width, height);
+    if (longest > kMaxRasterSide) {
+      final shrink = kMaxRasterSide / longest;
+      width *= shrink;
+      height *= shrink;
+    }
+
+    return (
+      width: width.round().clamp(1, kMaxRasterSide),
+      height: height.round().clamp(1, kMaxRasterSide),
+    );
+  }
+
+  Future<ui.Image?> _rasterise(ScorePage page, int width, int height) async {
     if (page.kind == PageSourceKind.bitmap) {
-      return _rasteriseBitmap(page, fitted, pixelRatio);
+      return _rasteriseBitmap(page, width, height);
     }
 
     final document = await _documentFor(_absolutePath(page));
@@ -103,8 +176,8 @@ class PdfrxPageRenderer implements PageRenderer {
     final cancellation = pdfPage.createCancellationToken();
 
     final rendered = await pdfPage.render(
-      fullWidth: fitted.width * pixelRatio,
-      fullHeight: fitted.height * pixelRatio,
+      fullWidth: width.toDouble(),
+      fullHeight: height.toDouble(),
       cancellationToken: cancellation,
     );
     if (rendered == null) return null;
@@ -215,8 +288,8 @@ class PdfrxPageRenderer implements PageRenderer {
 
   Future<ui.Image?> _rasteriseBitmap(
     ScorePage page,
-    ({double width, double height}) fitted,
-    double pixelRatio,
+    int width,
+    int height,
   ) async {
     // Bitmap sources are stored score-relative so a restored backup still
     // renders; the store resolves them against the current library root.
@@ -225,7 +298,12 @@ class PdfrxPageRenderer implements PageRenderer {
 
     final codec = await ui.instantiateImageCodec(
       await file.readAsBytes(),
-      targetWidth: (fitted.width * pixelRatio).round(),
+      targetWidth: width,
+      targetHeight: height,
+      // A page image smaller than the zoomed raster is still worth scaling here
+      // rather than letting the canvas do it: the codec has the whole source in
+      // hand and filters it better than a live bilinear magnification.
+      allowUpscaling: true,
     );
     final frame = await codec.getNextFrame();
     codec.dispose();
@@ -248,6 +326,8 @@ class PdfrxPageRenderer implements PageRenderer {
   @override
   void evict(ScorePage page) {
     _rasters.remove(page.id)?.image.dispose();
+    _superseded.remove(page.id)?.dispose();
+    _generations.remove(page.id);
   }
 
   @override
@@ -255,7 +335,12 @@ class PdfrxPageRenderer implements PageRenderer {
     for (final raster in _rasters.values) {
       raster.image.dispose();
     }
+    for (final image in _superseded.values) {
+      image.dispose();
+    }
     _rasters.clear();
+    _superseded.clear();
+    _generations.clear();
     _barLayouts.clear();
     for (final pending in _documents.values) {
       pending.then((document) => document.dispose()).ignore();

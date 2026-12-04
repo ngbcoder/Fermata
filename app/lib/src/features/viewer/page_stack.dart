@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:fermata_core/fermata_core.dart';
@@ -100,7 +101,7 @@ final pageRendererProvider = FutureProvider.autoDispose<PageRenderer>((
 
 
 /// Paged view of a score, with pan and zoom wrapping the whole thing.
-class PageStack extends ConsumerWidget {
+class PageStack extends ConsumerStatefulWidget {
   const PageStack({
     super.key,
     required this.pages,
@@ -127,41 +128,103 @@ class PageStack extends ConsumerWidget {
   final ValueChanged<String>? onStrokeErased;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PageStack> createState() => _PageStackState();
+}
+
+class _PageStackState extends ConsumerState<PageStack> {
+  /// Zoom level the rasters on screen were rendered for.
+  ///
+  /// A raster is sized for the zoom it was rendered at, so magnifying beyond
+  /// that only stretches pixels. Watching the transform and re-rendering once
+  /// the pinch settles keeps a zoomed page sharp without putting PDFium in the
+  /// middle of a 60 fps gesture.
+  double _renderScale = 1;
+
+  Timer? _zoomSettled;
+
+  /// Above this, doubling the requested raster density spends memory to render
+  /// pixels nobody can see: at a typical 2.6 device pixel ratio the long side of
+  /// a page already hits `PdfrxPageRenderer.kMaxRasterSide` before 3x. The cap
+  /// is what actually bounds sharpness; this only avoids re-rastering the same
+  /// texture for a pinch that has gone further.
+  static const double _maxRenderScale = 3;
+
+  /// How long the transform must be still before a re-render is worth it.
+  static const Duration _zoomDebounce = Duration(milliseconds: 250);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.transformationController.addListener(_onTransformChanged);
+  }
+
+  @override
+  void didUpdateWidget(PageStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.transformationController != widget.transformationController) {
+      oldWidget.transformationController.removeListener(_onTransformChanged);
+      widget.transformationController.addListener(_onTransformChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.transformationController.removeListener(_onTransformChanged);
+    _zoomSettled?.cancel();
+    super.dispose();
+  }
+
+  void _onTransformChanged() {
+    final scale = widget.transformationController.value.getMaxScaleOnAxis();
+    final target = scale.clamp(1.0, _maxRenderScale);
+    // A quarter of a step is about where the extra pixels start to be visible;
+    // re-rendering for less would thrash PDFium during a slow pinch.
+    if ((target - _renderScale).abs() < 0.25) return;
+
+    _zoomSettled?.cancel();
+    _zoomSettled = Timer(_zoomDebounce, () {
+      if (!mounted) return;
+      setState(() => _renderScale = target);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return ref
         .watch(pageRendererProvider)
         .when(
-          data: (renderer) => _buildStack(context, renderer),
+          data: _buildStack,
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (error, _) => Center(child: Text('$error')),
         );
   }
 
-  Widget _buildStack(BuildContext context, PageRenderer renderer) {
+  Widget _buildStack(PageRenderer renderer) {
     return InteractiveViewer(
-      transformationController: transformationController,
+      transformationController: widget.transformationController,
       // Panning belongs to the page while reading and to the pen while
       // annotating. Pinch zoom stays live in both, because inspecting a
       // fingering still needs zooming without leaving the pen.
-      panEnabled: !drawingMode,
+      panEnabled: !widget.drawingMode,
       scaleEnabled: true,
       minScale: 0.5,
       maxScale: 8,
       boundaryMargin: const EdgeInsets.all(double.infinity),
       clipBehavior: Clip.none,
       child: PageView.builder(
-        controller: pageController,
-        onPageChanged: onPageChanged,
-        itemCount: pages.length,
+        controller: widget.pageController,
+        onPageChanged: widget.onPageChanged,
+        itemCount: widget.pages.length,
         itemBuilder: (context, index) => ScorePageView(
-          page: pages[index],
+          page: widget.pages[index],
           renderer: renderer,
-          drawingMode: drawingMode,
-          eraserMode: eraserMode,
-          activeLayerId: activeLayerId,
-          onTapZone: onTapZone,
-          onStrokeCompleted: onStrokeCompleted,
-          onStrokeErased: onStrokeErased,
+          renderScale: _renderScale,
+          drawingMode: widget.drawingMode,
+          eraserMode: widget.eraserMode,
+          activeLayerId: widget.activeLayerId,
+          onTapZone: widget.onTapZone,
+          onStrokeCompleted: widget.onStrokeCompleted,
+          onStrokeErased: widget.onStrokeErased,
         ),
       ),
     );
@@ -177,6 +240,7 @@ class ScorePageView extends ConsumerStatefulWidget {
     required this.drawingMode,
     this.eraserMode = false,
     this.activeLayerId,
+    this.renderScale = 1,
     required this.onTapZone,
     required this.onStrokeCompleted,
     this.onStrokeErased,
@@ -187,6 +251,13 @@ class ScorePageView extends ConsumerStatefulWidget {
   final bool drawingMode;
   final bool eraserMode;
   final String? activeLayerId;
+
+  /// Current zoom, used to rasterise the page at the size it is displayed at.
+  ///
+  /// Without this, pinching to 4x magnifies a raster rendered for 1x, which is
+  /// the visible blur the viewer used to have.
+  final double renderScale;
+
   final ValueChanged<TapZone> onTapZone;
   final ValueChanged<Stroke> onStrokeCompleted;
   final ValueChanged<String>? onStrokeErased;
@@ -201,6 +272,12 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
   bool _pending = true;
   Size? _lastAvailableSize;
   List<Stroke> _strokes = const <Stroke>[];
+
+  /// Invalidates an in-flight render when a newer one is requested.
+  ///
+  /// Rotation, a page swap and a zoom re-render can all overlap; a render that
+  /// started earlier must not paint its result over a later one.
+  int _renderToken = 0;
 
   @override
   void initState() {
@@ -217,6 +294,15 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
       _logicalSize = Size.zero;
       _pending = true;
       _lastAvailableSize = null;
+      _renderToken++;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _render());
+      return;
+    }
+    if (oldWidget.renderScale != widget.renderScale) {
+      // Keep the current raster on screen while the sharper one is produced:
+      // unlike a resize, the box does not change, so blanking it would flash.
+      _pending = true;
+      _renderToken++;
       WidgetsBinding.instance.addPostFrameCallback((_) => _render());
     }
   }
@@ -229,6 +315,7 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
 
   Future<void> _render() async {
     if (!mounted || !_pending) return;
+    final token = ++_renderToken;
 
     // context.size is null until the first layout pass. The render is kicked
     // off from a post-frame callback precisely so a size is available by then,
@@ -237,8 +324,10 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
     if (available == null || available.isEmpty) return;
 
     // Read the pixel ratio before the first await; touching context after an
-    // async gap is unsafe even when the State is still mounted.
-    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    // async gap is unsafe even when the State is still mounted. Multiplying by
+    // the zoom is what keeps a magnified page from being a stretched raster.
+    final pixelRatio =
+        MediaQuery.devicePixelRatioOf(context) * widget.renderScale;
 
     final geometry = await widget.renderer.geometry(widget.page);
     final image = await widget.renderer.render(
@@ -246,7 +335,7 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
       maxSize: available,
       pixelRatio: pixelRatio,
     );
-    if (!mounted) return;
+    if (!mounted || token != _renderToken) return;
 
     final fitted = geometry?.fitWithin(
           availableWidth: available.width,
@@ -283,6 +372,7 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
             _image = null;
             _logicalSize = Size.zero;
             _pending = true;
+            _renderToken++;
             WidgetsBinding.instance.addPostFrameCallback((_) => _render());
           }
         }
@@ -323,7 +413,14 @@ class _ScorePageViewState extends ConsumerState<ScorePageView> {
                 fit: StackFit.expand,
                 children: [
                   if (_image != null)
-                    RawImage(image: _image, fit: BoxFit.fill)
+                    RawImage(
+                      image: _image,
+                      fit: BoxFit.fill,
+                      // The raster is supersampled (and zoomed rasters are
+                      // drawn back down), so this is usually minification.
+                      // `medium` uses mipmaps instead of dropping pixels.
+                      filterQuality: FilterQuality.medium,
+                    )
                   else
                     const ColoredBox(color: Colors.white),
                   RepaintBoundary(

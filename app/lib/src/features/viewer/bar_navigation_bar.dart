@@ -77,76 +77,144 @@ import 'package:flutter/material.dart';
     // nowhere is the thing the scan case has to avoid, and a disabled button
     // still says "we looked" where hiding it would not.
     final canStepBars = barMode ?? false;
-    final position = BarNavigator.positionIn(cursor, layouts);
+
+    // A phone in landscape has roughly 190dp of body height once the app bar is
+    // accounted for. The two rows that read well in portrait would eat a fifth
+    // of the page there, so landscape collapses to a single row.
+    final compact = MediaQuery.orientationOf(context) == Orientation.landscape;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              IconButton(
-                tooltip: bars ? 'Previous bar' : 'Previous page',
-                onPressed: bars
-                    ? (BarNavigator.isFirst(cursor, layouts)
-                        ? null
-                        : () => onStepBar(-1))
-                    : (currentPage > 0 ? () => onStepPage(-1) : null),
-                icon: const Icon(Icons.chevron_left_rounded),
-              ),
-              TextButton(
-                onPressed: () => _showPicker(context),
-                // A score with no staff has no bar numbers, so this stays on
-                // pages rather than inventing a count.
-                child: Text(
-                  bars && position != null
-                      ? 'Bar ${position.current} / ${position.total}'
-                      : '${currentPage + 1} / $pageCount',
+      padding: compact
+          ? const EdgeInsets.fromLTRB(8, 2, 8, 2)
+          : const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      child: compact
+          ? Row(
+              children: [
+                _stepButton(compact: true, forward: false),
+                Expanded(child: _positionButton(context, compact: true)),
+                _stepButton(compact: true, forward: true),
+                const SizedBox(width: 4),
+                _modeButton(compact: true, canStepBars: canStepBars),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _stepButton(compact: false, forward: false),
+                    _positionButton(context, compact: false),
+                    _stepButton(compact: false, forward: true),
+                  ],
                 ),
-              ),
-              IconButton(
-                tooltip: bars ? 'Next bar' : 'Next page',
-                onPressed: bars
-                    ? (BarNavigator.isLast(cursor, layouts)
-                        ? null
-                        : () => onStepBar(1))
-                    : (currentPage < pageCount - 1 ? () => onStepPage(1) : null),
-                icon: const Icon(Icons.chevron_right_rounded),
-              ),
-            ],
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                barMode == null
-                    ? 'Looking for bars...'
-                    : 'Page ${currentPage + 1} of $pageCount',
-                style: theme.textTheme.labelSmall,
-              ),
-              if (barMode == null)
-                TextButton.icon(
-                  onPressed: onDetect,
-                  icon: const Icon(Icons.search_rounded, size: 18),
-                  label: const Text('Find bars'),
-                )
-              else
-                TextButton.icon(
-                  onPressed: canStepBars ? onToggleMode : null,
-                  icon: Icon(
-                    bars
-                        ? Icons.horizontal_rule_rounded
-                        : Icons.menu_book_outlined,
-                    size: 18,
-                  ),
-                  label: Text(bars ? 'By page' : 'By bar'),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    if (barMode == null)
+                      Flexible(
+                        child: Text(
+                          'Looking for bars...',
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      )
+                    else if (bars)
+                      // Only worth a line when it says something the label does
+                      // not: in bar mode the label is a bar number, not a page
+                      // number. In page mode the two would be identical.
+                      Flexible(
+                        child: Text(
+                          'Page ${currentPage + 1} of $pageCount',
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    _modeButton(compact: false, canStepBars: canStepBars),
+                  ],
                 ),
-            ],
-          ),
-        ],
+              ],
+            ),
+    );
+  }
+
+  /// The chevron that steps one page or one bar.
+  Widget _stepButton({required bool compact, required bool forward}) {
+    final bars = barStepping;
+    final enabled = bars
+        ? (forward
+              ? !BarNavigator.isLast(cursor, layouts)
+              : !BarNavigator.isFirst(cursor, layouts))
+        : (forward ? currentPage < pageCount - 1 : currentPage > 0);
+
+    return IconButton(
+      tooltip: bars
+          ? (forward ? 'Next bar' : 'Previous bar')
+          : (forward ? 'Next page' : 'Previous page'),
+      visualDensity: compact ? VisualDensity.compact : null,
+      onPressed: enabled
+          ? () => (bars ? onStepBar : onStepPage)(forward ? 1 : -1)
+          : null,
+      icon: Icon(
+        forward ? Icons.chevron_right_rounded : Icons.chevron_left_rounded,
       ),
+    );
+  }
+
+  /// The page/bar number, which is also the page picker.
+  Widget _positionButton(BuildContext context, {required bool compact}) {
+    final bars = barStepping;
+    // A score with no staff has no bar numbers, so this stays on pages rather
+    // than inventing a count.
+    final position = BarNavigator.positionIn(cursor, layouts);
+
+    return TextButton(
+      onPressed: () => _showPicker(context),
+      style: compact
+          ? TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            )
+          : null,
+      child: Text(
+        bars && position != null
+            ? 'Bar ${position.current} / ${position.total}'
+            : '${currentPage + 1} / $pageCount',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
+
+  /// "Find bars" before detection has run, the page/bar toggle afterwards.
+  Widget _modeButton({required bool compact, required bool canStepBars}) {
+    final style = compact
+        ? TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+          )
+        : null;
+
+    if (barMode == null) {
+      return TextButton.icon(
+        onPressed: onDetect,
+        style: style,
+        icon: const Icon(Icons.search_rounded, size: 18),
+        label: const Text('Find bars'),
+      );
+    }
+    return TextButton.icon(
+      onPressed: canStepBars ? onToggleMode : null,
+      style: style,
+      icon: Icon(
+        barStepping
+            ? Icons.horizontal_rule_rounded
+            : Icons.menu_book_outlined,
+        size: 18,
+      ),
+      label: Text(barStepping ? 'By page' : 'By bar'),
     );
   }
 

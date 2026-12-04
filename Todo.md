@@ -15,7 +15,7 @@ discovered work, and log deviations at the bottom.
 
 All items below were verified by reading the implementation, not inferred from file names.
 
-**Baseline: `flutter analyze` clean, 320 tests passing** (93 `app` + 149 `fermata_core` + 78 `fermata_data`).
+**Baseline: `flutter analyze` clean, 330 tests passing** (103 `app` + 149 `fermata_core` + 78 `fermata_data`).
 Note `dart test` at the workspace root fails — it needs a reporter arg; run it per package.
 
 Our own Standard MIDI File reader lives in `packages/fermata_core/lib/src/midi/smf/`:
@@ -83,6 +83,20 @@ Not part of a milestone — fix as encountered. All verified by reading the sour
 - [x] **`deleteScore` doesn't delete files.** Fixed — `DriftScoreRepository` now takes `FileStore` and invokes `deleteScoreAssets` when deleting a score, fulfilling the contract in `repositories.dart:34-35`. Tested in `repository_test.dart`.
 - [x] **`pixelRatio` is dropped in production** (issue #10). Fixed — `PdfrxPageRenderer.render` now multiplies `fitted.width` and `fitted.height` by `pixelRatio` when calling `pdfPage.render` and `instantiateImageCodec`, and includes `pixelRatio` in the cache key.
 - [x] **No re-render on rotate or resize** (issue #11). Fixed — `ScorePageView` now tracks constraint/size changes via `LayoutBuilder` and re-renders when orientation or size changes, preventing stretched rasters.
+- [x] **Landscape footer ate the page, and zoom was blurry** (the 2026-12 landscape report). Two
+  separate causes behind one
+  report ("the bottom nav bar is too big, the pdf is blurry"). The footer laid out two rows of
+  `IconButton`s (~108dp + `SafeArea`) regardless of orientation, which on an 891×411dp landscape
+  viewport is a fifth of the screen; `BarNavigationBar` now collapses to one row in landscape with
+  compact density and drops the second line, whose "Page X of Y" the position button already says as
+  "X / Y". The blur was not the source scan: `PdfrxPageRenderer` rasterised at exactly
+  `fitted × pixelRatio`, so `InteractiveViewer` magnification (bar mode jumps to 2.2x) stretched a 1x
+  bitmap, and staff hairlines landed on fractional pixels even at 1x. It now supersamples 1.5x, caps
+  the long side at the 4096 texture limit, and `PageStack` re-renders 250ms after a pinch settles, at
+  the zoom it settled on. `RawImage` uses `FilterQuality.medium` so the supersampled raster minifies
+  through a mipmap instead of dropping pixels. Tests: `pdfrx_raster_size_test.dart` pins the pixel
+  maths, `page_stack_zoom_test.dart` pins that a 2x pinch doubles the requested density and that
+  zooming out does not make the raster coarser.
 - [ ] **No index on `Scores.contentHash`** despite `tables.dart:15-18` promising "a single indexed
   lookup" — `findByContentHash` is a full scan. Moot today (import loads the whole library and
   compares in Dart) but fix before `contentHash` grows real traffic.
@@ -325,7 +339,7 @@ came from):
 - [x] Page geometry, A4 fallback, size-keyed raster cache, cancellation tokens
 - [x] `PageView` + `InteractiveViewer` (outer zoom wraps inner paged view)
 - [x] Page jump sheet, prev/next, tap-to-turn thirds
-- [~] Pinch-to-zoom + pan — present; fix the `pixelRatio` and resize bugs above
+- [x] Pinch-to-zoom + pan — `InteractiveViewer` with zoom-aware re-rasterisation
 - [ ] Page count badge / thumbnails strip for fast navigation (`DESIGN.md` §6.2 "thumbnails or page jump")
 - [ ] Low-end device perf pass (`DESIGN.md` §10 risk #2)
 

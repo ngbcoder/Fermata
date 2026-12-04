@@ -29,6 +29,14 @@ class FakePageRenderer implements PageRenderer {
 
   final List<String> renderedPages = [];
   final List<String> evictedPages = [];
+
+  /// The pixel ratio each render was asked for.
+  ///
+  /// Zoom-aware rendering is invisible in the widget tree — the page box does
+  /// not change, only the density of the raster behind it — so this is the only
+  /// way a test can see it happen.
+  final List<double> pixelRatios = [];
+
   int clearCount = 0;
 
   @override
@@ -47,6 +55,7 @@ class FakePageRenderer implements PageRenderer {
       await Future<void>.delayed(renderDelay);
     }
     renderedPages.add(page.id);
+    pixelRatios.add(pixelRatio);
 
     final fitted = pageGeometry.fitWithin(
       availableWidth: maxSize.width,

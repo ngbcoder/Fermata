@@ -34,7 +34,16 @@ pumpBar(
   bool? barStepping,
   int currentPage = 0,
   int pageCount = 1,
+  Size surfaceSize = const Size(400, 800),
 }) async {
+  // The footer adapts to orientation, and the default 800x600 test surface is
+  // landscape — which would make every test here exercise the compact layout
+  // without saying so. Portrait by default, landscape when asked for.
+  tester.view.physicalSize = surfaceSize * 3;
+  tester.view.devicePixelRatio = 3;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
   final pageSteps = <int>[];
   final barSteps = <int>[];
   final jumps = <int>[];
@@ -418,6 +427,71 @@ void main() {
 
       await tester.tap(find.text('By bar'));
       expect(calls.toggles, [1]);
+    });
+  });
+
+  group('BarNavigationBar: landscape footer', () {
+    testWidgets('collapses the two rows into one compact row', (tester) async {
+      await pumpBar(
+        tester,
+        barMode: true,
+        cursor: BarCursor.start,
+        layouts: [pageWith([4])],
+        surfaceSize: const Size(800, 400),
+      );
+
+      // The footer as a whole, padding included: this is the height that was
+      // eating a fifth of the page in landscape.
+      final landscape = tester.getSize(find.byType(BarNavigationBar)).height;
+      expect(landscape, lessThanOrEqualTo(48));
+
+      // Every control on the same line.
+      final rowY = tester.getCenter(find.byIcon(Icons.chevron_right_rounded)).dy;
+      expect(tester.getCenter(find.byIcon(Icons.chevron_left_rounded)).dy, rowY);
+      expect(tester.getCenter(find.text('Bar 1 / 4')).dy, rowY);
+      expect(tester.getCenter(find.text('By page')).dy, rowY);
+
+      // The same bar in portrait, as the baseline the landscape layout has to
+      // beat. Comparing against it keeps this test meaningful if the portrait
+      // padding is ever retuned: the point is the landscape footer being a
+      // fraction of the portrait one, not a specific pixel count.
+      await pumpBar(
+        tester,
+        barMode: true,
+        cursor: BarCursor.start,
+        layouts: [pageWith([4])],
+      );
+      final portrait = tester.getSize(find.byType(BarNavigationBar)).height;
+      expect(portrait, greaterThan(landscape * 2));
+    });
+
+    testWidgets('does not repeat the page position', (tester) async {
+      await pumpBar(
+        tester,
+        barMode: false,
+        cursor: BarCursor.start,
+        layouts: const [BarLayout.empty],
+        surfaceSize: const Size(800, 400),
+      );
+
+      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('Page 1 of 1'), findsNothing);
+    });
+
+    testWidgets('still offers detection before a scan has run', (tester) async {
+      final calls = await pumpBar(
+        tester,
+        barMode: null,
+        cursor: BarCursor.start,
+        layouts: const [],
+        surfaceSize: const Size(800, 400),
+      );
+
+      await tester.tap(find.text('Find bars'));
+
+      expect(calls.detects, [1]);
+      // No room for the status line on one row, and the button says it already.
+      expect(find.text('Looking for bars...'), findsNothing);
     });
   });
 }
