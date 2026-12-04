@@ -33,9 +33,14 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          # Pinned to a minor series rather than `stable` so a Flutter release
+          # Pinned to an exact version rather than `stable` so a Flutter release
           # cannot turn a green main red. Bump this deliberately.
-          flutter-version: "3.47.5"
+          #
+          # 3.50.1 and not something older: its Android template ships
+          # Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20, which is the toolchain
+          # app/android is configured for. Going back to 3.47.5 would leave CI
+          # validating a Gradle/AGP pairing nobody builds with.
+          flutter-version: "3.50.1"
           cache: true
 
       - name: Resolve dependencies
@@ -89,7 +94,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: "3.47.5"
+          # Must match the analyze-and-test job and release.yml: same Gradle
+          # 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20 Android toolchain.
+          flutter-version: "3.50.1"
           cache: true
 
       - name: Resolve dependencies
