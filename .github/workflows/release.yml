@@ -158,6 +158,13 @@ jobs:
         with:
           name: Fermata ${{ needs.verify-tag.outputs.version }}
           tag_name: ${{ inputs.tag || github.ref_name }}
+          # A pre-release suffix in the tag (`v1.0.4-rc.1`) publishes as a GitHub
+          # pre-release. That is what keeps a test build out of most phones:
+          # Obtainium only lists pre-releases when the user turns on
+          # "include prereleases", and `/releases/latest` — what Fermata's own
+          # update check reads — never returns one. The APK is still attached,
+          # so it can be downloaded straight from the release page.
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           generate_release_notes: true
           files: |
             dist/Fermata-${{ needs.verify-tag.outputs.version }}.apk

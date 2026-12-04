@@ -5,7 +5,7 @@
   "name": "Fermata",
   "appSource": "GitHub",
   "additionalSettings": {
-    "apkFilterRegEx": "Fermata-[0-9.]+\\.apk",
+    "apkFilterRegEx": "Fermata-[0-9][0-9A-Za-z.+-]*\\.apk",
     "includePrereleases": false,
     "sortMethodChoice": "smartname-datefallback"
   }

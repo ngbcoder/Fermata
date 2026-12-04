@@ -22,7 +22,7 @@ Two halves, and they are genuinely separate:
   "author": "CephandriusMaxtori",
   "name": "Fermata",
   "additionalSettings": {
-    "apkFilterRegEx": "Fermata-[0-9.]+\\.apk",
+    "apkFilterRegEx": "Fermata-[0-9][0-9A-Za-z.+-]*\\.apk",
     "includePrereleases": false,
     "sortMethodChoice": "smartname-datefallback"
   }
@@ -38,6 +38,11 @@ Two halves, and they are genuinely separate:
 - `apkFilterRegEx` matters because the release workflow also attaches a `.sha256`
   checksum. Without a filter Obtainium sees two assets per release and prompts
   for one on every update, which is exactly the friction the app exists to remove.
+  It has to allow the pre-release suffix too (`Fermata-1.0.4-rc.1.apk`), or a
+  tester who turned on "include prereleases" gets a release with no APK it can
+  see. Changing this file does **not** update the settings of an app already
+  added to Obtainium; it only affects new imports, where it is read from the
+  asset.
 
 The in-app deep link is built from this file at runtime
 (`ObtainiumApp.fromJson`), and `obtainium_app_test.dart` asserts the encoding
@@ -90,7 +95,27 @@ The `release.yml` workflow then:
 4. Verifies the signature with `apksigner`, so a keystore that failed to decode
    is caught here rather than by a user's install.
 5. Attaches `Fermata-<version>.apk` and `Fermata-<version>.apk.sha256` to a
-   GitHub Release.
+   GitHub Release, marked pre-release when the tag carries a suffix.
+
+### Pre-releases
+
+A tag with a pre-release suffix — `v1.2.0-rc.1`, version `1.2.0-rc.1+7` — builds
+the same APK but publishes it as a **GitHub pre-release**. That is the point:
+nothing offers it to anyone by accident.
+
+- Obtainium lists it only for users who turned on "include prereleases", and the
+  `apkFilterRegEx` in the config has to allow the suffix.
+- Fermata's own update check reads `/releases/latest`, which GitHub never answers
+  with a pre-release, so the app will not offer it to anyone.
+- The **build code still has to increase**, and the eventual stable release has
+  to carry a *higher name* than the pre-release (`1.2.0` after `1.2.0-rc.1`).
+  Otherwise a tester's record says up to date, or Android refuses the install,
+  because the code did not move.
+
+Do not publish a pre-release under a name the stable release will also use: a tag
+can only have one release, so the stable build would have to take a new version
+number, and every tester's Obtainium entry would compare against a number that
+never ships.
 
 ### One-time repository setup
 
