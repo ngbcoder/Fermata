@@ -97,6 +97,11 @@ Not part of a milestone — fix as encountered. All verified by reading the sour
   through a mipmap instead of dropping pixels. Tests: `pdfrx_raster_size_test.dart` pins the pixel
   maths, `page_stack_zoom_test.dart` pins that a 2x pinch doubles the requested density and that
   zooming out does not make the raster coarser.
+- [ ] **Migrate `package:flutter/material.dart` to `package:material_ui`.** Flutter 3.50 split
+  Material out into its own package and deprecated the old import; every widget file in `app/` still
+  uses it, so one pending migration produced 26 identical infos. `deprecated_member_use` is ignored
+  in `app/analysis_options.yaml` until the imports move — delete that line with them, because a
+  deprecated member elsewhere is not reported while it is there.
 - [ ] **No index on `Scores.contentHash`** despite `tables.dart:15-18` promising "a single indexed
   lookup" — `findByContentHash` is a full scan. Moot today (import loads the whole library and
   compares in Dart) but fix before `contentHash` grows real traffic.
