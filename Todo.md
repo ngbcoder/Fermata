@@ -97,6 +97,15 @@ Not part of a milestone — fix as encountered. All verified by reading the sour
   through a mipmap instead of dropping pixels. Tests: `pdfrx_raster_size_test.dart` pins the pixel
   maths, `page_stack_zoom_test.dart` pins that a 2x pinch doubles the requested density and that
   zooming out does not make the raster coarser.
+- [x] **Zoom and pan fought each other, and a fling could lose the page.** Two causes behind one
+  "panning is hard" report. The child `PageView` won horizontal drags from the enclosing
+  `InteractiveViewer`, so a magnified page could not be panned at all — a drag turned the page
+  instead. And `boundaryMargin: double.infinity` meant there was no boundary, so one fling parked
+  the page off-screen with no way back but the reset button. `PageStack` now hands horizontal drags
+  to the `InteractiveViewer` once scale passes 1.05 (page turns still come from the footer and tap
+  zones, which animate the controller directly), and bounds panning with a finite 200dp margin.
+  The toolbar zoom steps are a symmetric 1.4x (in) / 1/1.4 (out), animated with a `Matrix4Tween`
+  instead of teleporting, with `+`/`-` keyboard shortcuts. Pinned by `page_stack_zoom_test.dart`.
 - [ ] **Migrate `package:flutter/material.dart` to `package:material_ui`.** Flutter 3.50 split
   Material out into its own package and deprecated the old import; every widget file in `app/` still
   uses it, so one pending migration produced 26 identical infos. `deprecated_member_use` is ignored

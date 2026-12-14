@@ -120,4 +120,87 @@ void main() {
     // later brought back to 1x, and a 0.5x raster would be a pointless blur.
     expect(renderer.pixelRatios.last, 3);
   });
+
+  testWidgets('a magnified page is panned, not turned, by a one-finger drag', (
+    tester,
+  ) async {
+    final transform = TransformationController();
+    addTearDown(transform.dispose);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pageRendererProvider.overrideWith((ref) async => FakePageRenderer()),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: PageStack(
+              pages: const [page],
+              pageController: PageController(),
+              transformationController: transform,
+              drawingMode: false,
+              onPageChanged: (_) {},
+              onTapZone: (_) {},
+              onStrokeCompleted: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    PageView pageView() => tester.widget<PageView>(find.byType(PageView));
+
+    // At fit scale the child owns horizontal drags: that is how a score turns.
+    expect(pageView().physics, isNot(isA<NeverScrollableScrollPhysics>()));
+
+    // Once zoomed the child must release them, otherwise InteractiveViewer
+    // never sees the drag and a magnified page cannot be panned at all.
+    transform.value = Matrix4.identity()..scaleByDouble(2, 2, 2, 1);
+    await tester.pump();
+    expect(pageView().physics, isA<NeverScrollableScrollPhysics>());
+
+    // Turning the zoom back off restores swiping.
+    transform.value = Matrix4.identity();
+    await tester.pump();
+    expect(pageView().physics, isNot(isA<NeverScrollableScrollPhysics>()));
+  });
+
+  testWidgets('panning is bounded so the page cannot be lost off-screen', (
+    tester,
+  ) async {
+    final transform = TransformationController();
+    addTearDown(transform.dispose);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pageRendererProvider.overrideWith((ref) async => FakePageRenderer()),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: PageStack(
+              pages: const [page],
+              pageController: PageController(),
+              transformationController: transform,
+              drawingMode: false,
+              onPageChanged: (_) {},
+              onTapZone: (_) {},
+              onStrokeCompleted: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final viewer = tester.widget<InteractiveViewer>(
+      find.byType(InteractiveViewer),
+    );
+    expect(
+      viewer.boundaryMargin.horizontal,
+      lessThan(double.infinity),
+      reason: 'an infinite margin lets a single fling lose the page',
+    );
+  });
 }

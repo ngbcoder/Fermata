@@ -140,6 +140,31 @@ class _PageStackState extends ConsumerState<PageStack> {
   /// middle of a 60 fps gesture.
   double _renderScale = 1;
 
+  /// Whether the page is currently magnified past a "fit" view.
+  ///
+  /// While zoomed, one-finger drags must pan the page rather than turn it: the
+  /// child [PageView] and the [InteractiveViewer] both want a horizontal drag,
+  /// and the child otherwise wins, so the user cannot pan a magnified page at
+  /// all. Swiping pages is still available through the footer buttons and the
+  /// tap-to-turn zones, which drive the [PageController] programmatically.
+  bool _zoomed = false;
+
+  /// Past this scale a drag is panning, not turning a page.
+  ///
+  /// A pinch settles around 1.05 even when the user meant to zoom, so the
+  /// threshold is just above that to avoid flicking PageView's physics on a
+  /// stray two-finger gesture.
+  static const double _zoomThreshold = 1.05;
+
+  /// How far the page may be dragged past the viewport before it stops.
+  ///
+  /// The old `double.infinity` margin meant there was no boundary at all, so a
+  /// single fling could park the page off-screen with no way back except the
+  /// reset button. A finite margin keeps the page reachable: panning is free
+  /// while zoomed, and at fit scale there is still a little slack for reaching
+  /// the edges of a letterboxed page.
+  static const double _panMargin = 200;
+
   Timer? _zoomSettled;
 
   /// Above this, doubling the requested raster density spends memory to render
@@ -176,6 +201,12 @@ class _PageStackState extends ConsumerState<PageStack> {
 
   void _onTransformChanged() {
     final scale = widget.transformationController.value.getMaxScaleOnAxis();
+
+    // Track the pan-vs-page-turn switch before the raster-debounce early exit:
+    // a small zoom can cross the threshold without moving the raster scale.
+    final zoomed = scale > _zoomThreshold;
+    if (zoomed != _zoomed) setState(() => _zoomed = zoomed);
+
     final target = scale.clamp(1.0, _maxRenderScale);
     // A quarter of a step is about where the extra pixels start to be visible;
     // re-rendering for less would thrash PDFium during a slow pinch.
@@ -209,10 +240,15 @@ class _PageStackState extends ConsumerState<PageStack> {
       scaleEnabled: true,
       minScale: 0.5,
       maxScale: 8,
-      boundaryMargin: const EdgeInsets.all(double.infinity),
+      boundaryMargin: const EdgeInsets.all(_panMargin),
       clipBehavior: Clip.none,
       child: PageView.builder(
         controller: widget.pageController,
+        // At fit scale the child owns horizontal drags (that is how a score is
+        // turned). Once zoomed, handing drags to the InteractiveViewer is what
+        // makes panning possible; page turns still come from the footer and the
+        // tap zones, which animate the controller directly.
+        physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
         onPageChanged: widget.onPageChanged,
         itemCount: widget.pages.length,
         itemBuilder: (context, index) => ScorePageView(

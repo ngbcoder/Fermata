@@ -42,8 +42,16 @@ class ScoreViewerScreen extends ConsumerStatefulWidget {
 /// be trusted. And on a score with no text layer it finds nothing, so running it
 /// by default would mean every scan gets a "Looking for bars…" wait for no
 /// benefit. The viewer is page-based until asked otherwise.
-class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
+class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen>
+    with TickerProviderStateMixin {
   late final TransformationController _transformController;
+
+  /// Drives the zoom tween. Kept as a controller rather than a one-shot
+  /// `TransformationController.animate` because that API is not present on the
+  /// Flutter version this app pins.
+  late final AnimationController _zoomAnimation;
+  Animatable<Matrix4>? _zoomTween;
+
   late final PageController _pageController;
   int _currentPage = 0;
   bool _drawingMode = false;
@@ -89,6 +97,14 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
   void initState() {
     super.initState();
     _transformController = TransformationController();
+    _zoomAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    );
+    _zoomAnimation.addListener(() {
+      final tween = _zoomTween;
+      if (tween != null) _transformController.value = tween.evaluate(_zoomAnimation);
+    });
     _pageController = PageController();
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
   }
@@ -97,10 +113,15 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _autoScrollTimer?.cancel();
+    _zoomAnimation.dispose();
     _transformController.dispose();
     _pageController.dispose();
     super.dispose();
   }
+
+  /// Per press of a zoom button or +/- key. Half as much on the way out keeps
+  /// the pair of steps symmetric, so zooming in then out returns to fit scale.
+  static const double _zoomStep = 1.4;
 
   bool _handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
@@ -111,6 +132,16 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
       _step(-1);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.equal ||
+        event.logicalKey == LogicalKeyboardKey.add) {
+      _zoom(_zoomStep);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.minus ||
+        event.logicalKey == LogicalKeyboardKey.numpadSubtract) {
+      _zoom(1 / _zoomStep);
       return true;
     }
     return false;
@@ -314,13 +345,13 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
           orElse: () => const SizedBox.shrink(),
         ),
         IconButton(
-          tooltip: 'Zoom out',
-            onPressed: () => _zoom(0.8),
+          tooltip: 'Zoom out (−)',
+            onPressed: () => _zoom(1 / _zoomStep),
             icon: const Icon(Icons.zoom_out_rounded),
           ),
           IconButton(
-            tooltip: 'Zoom in',
-            onPressed: () => _zoom(1.25),
+            tooltip: 'Zoom in (+)',
+            onPressed: () => _zoom(_zoomStep),
             icon: const Icon(Icons.zoom_in_rounded),
           ),
           IconButton(
@@ -500,6 +531,11 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
 
   /// Scales the current transform about the viewport centre so zooming does not
   /// drift the page into a corner.
+  ///
+  /// Animated rather than a hard assignment: the buttons and +/- keys jump a
+  /// whole step at once, and without a tween the page teleports, which makes it
+  /// easy to lose your place. The tween also feeds the raster's settle debounce
+  /// a smooth scale ramp instead of one discontinuous change.
   void _zoom(double factor) {
     final size = context.size;
     if (size == null || size.isEmpty) return;
@@ -514,7 +550,9 @@ class _ScoreViewerScreenState extends ConsumerState<ScoreViewerScreen> {
       ..translateByDouble(focal.dx, focal.dy, 0, 1)
       ..scaleByDouble(ratio, ratio, ratio, 1)
       ..translateByDouble(-focal.dx, -focal.dy, 0, 1);
-    _transformController.value = next;
+    _zoomTween = Matrix4Tween(begin: current, end: next)
+        .chain(CurveTween(curve: Curves.easeOutCubic));
+    _zoomAnimation.forward(from: 0);
   }
 
   Future<void> _eraseStroke(String strokeId) async {
