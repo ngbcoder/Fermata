@@ -45,17 +45,17 @@ jobs:
           raw=$(grep -E '^version:' app/pubspec.yaml | awk '{print $2}')
           name=${raw%%+*}
           code=${raw##*+}
-          tag='${{ inputs.tag || github.ref_name }}'
+          tag="${{ inputs.tag || github.ref_name }}"
           expected="v${name}"
           if [ "$tag" != "$expected" ]; then
-            echo "::error::tag $tag does not match pubspec version $raw (expected$expected)"
+            echo "::error::tag $tag does not match pubspec version $raw (expected $expected)"
             exit 1
           fi
           if ! [[ "$code" =~ ^[0-9]+$ ]]; then
             echo "::error::version code '$code' in pubspec is not a number; Android requires an integer that increases"
             exit 1
           fi
-          echo "tag $tag matches pubspec$raw"
+          echo "tag $tag matches pubspec $raw"
           echo "version=${name}" >> "$GITHUB_OUTPUT"
           echo "build-code=${code}" >> "$GITHUB_OUTPUT"
 
